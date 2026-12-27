@@ -136,7 +136,7 @@ if (hasLock)
         )
           throw new Error('导出数据无效');
         const result = await dialog.showSaveDialog(window, {
-          defaultPath: `优俊赛程.${payload.type}`,
+          defaultPath: `${payload.type === 'txt' && payload.planOnly ? '我的参赛计划' : '优俊赛程'}.${payload.type}`,
           filters: [
             { name: payload.type === 'png' ? 'PNG 图片' : '纯文本', extensions: [payload.type] },
           ],
@@ -173,7 +173,7 @@ if (hasLock)
         title: `SyhzUmamusumeTools${isQa ? ' [测试存档]' : ''}`,
         icon: path.join(__dirname, 'build/icon.png'),
         backgroundColor: '#eef5ea',
-        show: !isSmoke,
+        show: !isSmoke && !(isQa && process.argv.includes('--hidden-qa')),
         autoHideMenuBar: true,
         webPreferences: {
           preload: path.join(__dirname, 'preload.cjs'),
@@ -214,21 +214,38 @@ if (hasLock)
           try {
             await new Promise((r) => setTimeout(r, 1800));
             const result = await window.webContents.executeJavaScript(
-              `JSON.stringify({title:document.title,cards:document.querySelectorAll('.trophy-item').length,characters:document.querySelectorAll('.character-option').length,error:document.querySelector('.fatal')?.textContent,api:typeof window.desktop?.load,trophies:parseInt(document.querySelector('.hero-count strong')?.textContent),character:document.querySelector('.character-hero h1')?.textContent,brokenImages:[...document.images].filter(i=>!i.complete||!i.naturalWidth).length})`,
+              `JSON.stringify({
+                title:document.title,
+                cards:document.querySelectorAll('.trophy-item').length,
+                characters:document.querySelectorAll('.character-option').length,
+                error:document.querySelector('.fatal')?.textContent,
+                api:typeof window.desktop?.load,
+                trophies:parseInt(document.querySelector('.hero-count strong')?.textContent),
+                character:document.querySelector('.character-hero h1')?.textContent,
+                scenario:document.querySelector('select[aria-label="育成剧本"]')?.value,
+                checked:[...document.querySelectorAll('.export-sheet .reserved .reservation-tag')]
+                  .filter(n=>n.textContent.includes('已设置')).length,
+                brokenImages:[...document.images].filter(i=>!i.complete||!i.naturalWidth).length
+              })`,
             );
             console.log('SMOKE', result);
             const parsed = JSON.parse(result);
             const stored = (await collection.load()).state;
             const expectedCount = (stored.progress[stored.selectedCharacter] || []).length;
+            const selected = catalog.characters.find((c) => c.id === stored.selectedCharacter);
+            const route = stored.routeSelections[selected.id] || selected.card_id;
+            const draft = stored.drafts[`${selected.id}:${route}:${stored.selectedScenario}`];
             if (
               parsed.error ||
-              parsed.cards !== 35 ||
-              parsed.characters !== 87 ||
+              parsed.cards !== catalog.races.filter((r) => r.grade === 'G1').length ||
+              parsed.characters !== catalog.characters.length ||
               parsed.api !== 'function' ||
               parsed.brokenImages ||
               parsed.trophies !== expectedCount ||
-              parsed.character !==
-                catalog.characters.find((c) => c.id === stored.selectedCharacter)?.name ||
+              parsed.character !== selected.name ||
+              parsed.scenario !== stored.selectedScenario ||
+              parsed.checked !==
+                Object.values(draft?.entries || {}).filter((e) => e.inGame).length ||
               (process.env.SYHZ_EXPECT_TROPHIES &&
                 parsed.trophies !== +process.env.SYHZ_EXPECT_TROPHIES) ||
               remoteRequests

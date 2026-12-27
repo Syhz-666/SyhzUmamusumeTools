@@ -4,6 +4,7 @@ export interface Character {
   name: string;
   alias: string;
   rarity: number;
+  release_date: string;
   portrait: string;
   turf: string;
   dirt: string;
@@ -23,8 +24,8 @@ export interface Race {
   distance: number;
   category: string;
   direction: string;
-  fans: number;
-  winner_fans: number;
+  fans: number | null;
+  winner_fans: number | null;
   periods: { year: number; month: number; half: string }[];
   scope: string;
   trophy: string;
@@ -54,9 +55,13 @@ export interface Route {
   source: string;
   goals: Goal[];
   branches?: Branch[];
+  restrictedSlots?: number[];
+  aptitudes?: Record<string, string>;
 }
 export interface Catalog {
   asOf: string;
+  updatedAfter: string;
+  gameVersion: string;
   characters: Character[];
   races: Race[];
   variants: Race[];
@@ -68,6 +73,7 @@ export interface Catalog {
 export interface Entry {
   raceId: string;
   origin: 'manual' | 'suggested';
+  inGame?: boolean;
 }
 export interface Draft {
   entries: Record<string, Entry>;
@@ -97,10 +103,15 @@ export interface Desktop {
   restore: (state: State) => Promise<unknown>;
   exportBackup: (state: State) => Promise<boolean>;
   importBackup: () => Promise<State | null>;
-  exportFile: (payload: { type: 'png' | 'txt'; data: string }) => Promise<boolean>;
+  exportFile: (payload: {
+    type: 'png' | 'txt';
+    data: string;
+    planOnly?: boolean;
+  }) => Promise<boolean>;
   openSource: (url: string) => Promise<void>;
 }
 declare global {
+  const __APP_VERSION__: string;
   interface Window {
     desktop: Desktop;
   }

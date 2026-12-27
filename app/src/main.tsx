@@ -4,15 +4,19 @@ import { toPng } from 'html-to-image';
 import type { Catalog, State, Draft, Race } from './types';
 import {
   scenarios,
+  uafMeetings,
   years,
   dateLabel,
   slotOf,
   isCamp,
+  defaultAptitudes,
   emptyDraft,
   context,
   blockReason,
   available,
   scheduleEntries,
+  reservations,
+  exportReservations,
   suited,
   aptitude,
   planSuggestions,
@@ -27,6 +31,7 @@ type Modal =
   | { type: 'slot'; slot: number }
   | { type: 'goal'; slot: number }
   | { type: 'preview'; preview: Preview }
+  | { type: 'plan' }
   | { type: 'settings' }
   | { type: 'sources' }
   | { type: 'import'; state: State }
@@ -37,7 +42,10 @@ const Grade = ({ value }: { value: string }) => (
     {value.replace('1', 'Ⅰ').replace('2', 'Ⅱ').replace('3', 'Ⅲ')}
   </span>
 );
-const metadata = (r: Race) => `${r.venue} · ${r.surface} ${r.distance}m · ${r.direction}回转`;
+const metadata = (r: Race) =>
+  `${r.venue} · ${r.surface} ${r.distance}m · ${r.direction === '直线' ? '直线' : r.direction + '回转'}`;
+const fanLabel = (n: number | null, prefix = '') =>
+  n == null ? '按剧本目标' : `${prefix}${n.toLocaleString()} 人`;
 function App() {
   const [catalog, setCatalog] = useState<Catalog | null>(null),
     [state, setState] = useState<State | null>(null),
@@ -46,6 +54,7 @@ function App() {
     [grade, setGrade] = useState('G1'),
     [year, setYear] = useState(0);
   const [query, setQuery] = useState(''),
+    [newOnly, setNewOnly] = useState(false),
     [raceQuery, setRaceQuery] = useState(''),
     [filter, setFilter] = useState('all'),
     [suitableOnly, setSuitableOnly] = useState(false);
@@ -109,11 +118,18 @@ function App() {
   const c =
     catalog.characters.find((c) => c.id === state.selectedCharacter) || catalog.characters[0];
   const routes = catalog.routes.filter((r) => r.characterId === c.id),
-    routeId = state.routeSelections[c.id] || routes[0]?.id;
+    routeId = state.routeSelections[c.id] || routes[0]?.id,
+    route = routes.find((r) => r.id === routeId);
   const scenario = state.selectedScenario,
     key = `${c.id}:${routeId}:${scenario}`;
-  const draft = state.drafts[key] || emptyDraft(c),
+  const draft = state.drafts[key] || emptyDraft(c, route),
     obtained = state.progress[c.id] || [];
+  const added = catalog.characters
+    .filter((ch) => ch.release_date > catalog.updatedAfter)
+    .sort((a, b) => b.release_date.localeCompare(a.release_date));
+  const visibleCharacters = (newOnly ? added : catalog.characters).filter((ch) =>
+    `${ch.name} ${ch.alias}`.toLowerCase().includes(query.trim().toLowerCase()),
+  );
   const ctx = context(catalog, routeId, scenario, draft),
     entries = scheduleEntries(ctx, draft),
     warn = warnings(ctx, draft);
@@ -145,7 +161,7 @@ function App() {
     let removed = 0;
     for (const [s, e] of Object.entries(next.entries)) {
       const r = race(e.raceId);
-      if (r && blockReason(+s, r, nextCtx)) {
+      if (r && !ctx.fixed[s] && blockReason(+s, r, nextCtx)) {
         delete next.entries[s];
         removed++;
       }
@@ -182,9 +198,22 @@ function App() {
   const reserve = (slot: number, id: string) => {
     const r = race(id);
     if (!r) return;
+    if (ctx.fixed[slot]?.raceId === id) {
+      setView('schedule');
+      setYear(Math.floor(slot / 24));
+      setModal({ type: 'goal', slot });
+      return;
+    }
     const reason = blockReason(slot, r, ctx);
     if (reason) {
       setNotice(reason);
+      return;
+    }
+    if (draft.entries[slot]?.raceId === id) {
+      setModal(null);
+      setView('schedule');
+      setYear(Math.floor(slot / 24));
+      setNotice(`${dateLabel(slot)} 已有该预约`);
       return;
     }
     updateDraft({
@@ -213,7 +242,14 @@ function App() {
         (filter === 'obtained' ? obtained.includes(r.id) : !obtained.includes(r.id))) &&
       (!suitableOnly || suited(r, draft)),
   );
-  const manualCount = Object.keys(draft.entries).length;
+  const plan = reservations(catalog, ctx, draft),
+    manualCount = plan.length,
+    checkedCount = plan.filter((r) => r.inGame).length;
+  const markReservation = (slot: number, inGame: boolean) =>
+    updateDraft({
+      ...draft,
+      entries: { ...draft.entries, [slot]: { ...draft.entries[slot], inGame } },
+    });
   const exportPng = async () => {
     const node = document.querySelector<HTMLElement>('.export-sheet');
     if (!node) return;
@@ -241,14 +277,18 @@ function App() {
           slot < 11 ||
           (scenario === 'larc' && slot >= 24 && slot % 24 >= 12 && slot % 24 <= 18);
         const count = available(catalog, slot, ctx).length,
-          deadline = ctx.deadlines.filter((g) => g.slot === slot);
+          deadline = ctx.deadlines.filter((g) => g.slot === slot),
+          meeting = scenario === 'uaf' && uafMeetings.find((m) => m.slot === slot);
         return (
           <button
             key={slot}
             className={`calendar-cell ${goal ? 'fixed' : ''} ${e?.origin === 'manual' || e?.origin === 'suggested' ? 'reserved' : ''} ${blocked && !goal ? 'disabled' : ''} ${isCamp(slot) ? 'camp' : ''}`}
             disabled={exporting || (blocked && !goal)}
             onClick={() => setModal({ type: goal ? 'goal' : 'slot', slot })}
-            title={goal?.title || `${dateLabel(slot)} · ${count} 场可选赛事`}
+            title={[
+              goal?.title || `${dateLabel(slot)} · ${count} 场可选赛事`,
+              ...(ctx.events[slot] || []),
+            ].join('\n')}
           >
             <span className="cell-date">
               <b>{Math.floor(i / 2) + 1}月</b> {i % 2 ? '后半' : '前半'}
@@ -257,7 +297,17 @@ function App() {
             {e ? (
               <>
                 <span className={`reservation-tag ${goal ? 'goal-tag' : ''}`}>
-                  {goal ? (goal.kind === 'rest' ? '固定休息' : '育成目标') : '预约中'}
+                  {goal?.kind === 'restricted'
+                    ? draft.entries[slot]
+                      ? '旧预约冲突'
+                      : '剧情限制'
+                    : goal
+                      ? goal.kind === 'rest'
+                        ? '固定休息'
+                        : '育成目标'
+                      : draft.entries[slot]?.inGame
+                        ? '✓ 已设置'
+                        : '预约中'}
                 </span>
                 {r?.banner ? (
                   <>
@@ -299,8 +349,11 @@ function App() {
               </span>
             )}
             {!!ctx.events[slot]?.length && (
-              <span className="event-dot" title={ctx.events[slot].join('、')}>
-                回合后活动
+              <span
+                className={`event-dot${meeting ? ' uaf-dot' : ''}`}
+                title={ctx.events[slot].join('、')}
+              >
+                {meeting ? `U.A.F. Lv.${meeting.level}` : '回合后活动'}
               </span>
             )}
           </button>
@@ -318,7 +371,9 @@ function App() {
         </div>
         <div className="header-divider" />
         <span className={`edition ${isTestProfile ? 'test-profile' : ''}`}>
-          {isTestProfile ? '测试存档 · 与正式进度隔离' : '国服 · 本地收藏与预约'}
+          {isTestProfile
+            ? '测试存档 · 与正式进度隔离'
+            : `国服 Ver${catalog.gameVersion} · 本地收藏与预约`}
         </span>
         <div className="top-actions">
           <span className={`save-state ${saveStatus === '保存失败' ? 'error' : ''}`}>
@@ -342,6 +397,16 @@ function App() {
             <b>育成马娘</b>
             <span>{catalog.characters.length} 名</span>
           </div>
+          {added.length > 0 && (
+            <div className="roster-tabs">
+              <button aria-pressed={!newOnly} onClick={() => setNewOnly(false)}>
+                全部
+              </button>
+              <button aria-pressed={newOnly} onClick={() => setNewOnly(true)}>
+                本次新增 {added.length}
+              </button>
+            </div>
+          )}
           <div className="search-wrap">
             <span>⌕</span>
             <input
@@ -352,28 +417,27 @@ function App() {
             />
           </div>
           <div className="character-list">
-            {catalog.characters
-              .filter((ch) => `${ch.name}${ch.alias}`.toLowerCase().includes(query.toLowerCase()))
-              .map((ch) => {
-                const n = (state.progress[ch.id] || []).length;
-                return (
-                  <button
-                    key={ch.id}
-                    className={`character-option ${c.id === ch.id ? 'selected' : ''}`}
-                    onClick={() => commit({ ...state, selectedCharacter: ch.id })}
-                  >
-                    <img src={ch.portrait} alt="" />
-                    <span>
-                      <b>{ch.name}</b>
-                      <small>奖杯 {n} / 155</small>
-                    </span>
-                    {c.id === ch.id && <i>›</i>}
-                  </button>
-                );
-              })}
-            {!catalog.characters.some((ch) =>
-              `${ch.name}${ch.alias}`.toLowerCase().includes(query.toLowerCase()),
-            ) && <p className="empty">没有匹配的马娘</p>}
+            {visibleCharacters.map((ch) => {
+              const n = (state.progress[ch.id] || []).length;
+              return (
+                <button
+                  key={ch.id}
+                  className={`character-option ${c.id === ch.id ? 'selected' : ''}`}
+                  onClick={() => commit({ ...state, selectedCharacter: ch.id })}
+                >
+                  <img src={ch.portrait} alt="" />
+                  <span>
+                    <b>{ch.name}</b>
+                    <small>
+                      奖杯 {n} / {catalog.races.length}
+                    </small>
+                    {newOnly && <small className="debut-date">{ch.release_date} 实装</small>}
+                  </span>
+                  {c.id === ch.id && <i>›</i>}
+                </button>
+              );
+            })}
+            {!visibleCharacters.length && <p className="empty">没有匹配的马娘</p>}
           </div>
           <div className="sidebar-bottom">
             角色进度独立保存
@@ -393,7 +457,7 @@ function App() {
             <div className="hero-count">
               <strong>
                 {obtained.length}
-                <small> / 155</small>
+                <small> / {catalog.races.length}</small>
               </strong>
               <span>已获得奖杯</span>
             </div>
@@ -546,6 +610,19 @@ function App() {
                   </button>
                 ))}
               </div>
+              {scenario === 'uaf' && (
+                <div className="uaf-summary">
+                  <b>U.A.F. 回合后大会</b>
+                  {uafMeetings
+                    .filter((m) => Math.floor(m.slot / 24) === year)
+                    .map((m) => (
+                      <span key={m.slot}>
+                        {dateLabel(m.slot).split(' ')[1]} · Lv.{m.level}
+                      </span>
+                    ))}
+                  <small>综合优胜需 12 项达标</small>
+                </div>
+              )}
               <div className="calendar-container" ref={scheduleRef}>
                 {renderCalendar(year)}
               </div>
@@ -568,6 +645,9 @@ function App() {
                 <button onClick={() => setModal({ type: 'clear' })} disabled={!manualCount}>
                   清空本方案预约
                 </button>
+                <button className="open-plan" onClick={() => setModal({ type: 'plan' })}>
+                  我的参赛计划 {checkedCount}/{manualCount}
+                </button>
                 <button className="primary" onClick={generate}>
                   生成补杯建议 ›
                 </button>
@@ -585,6 +665,7 @@ function App() {
               育成剧本
               <select
                 value={scenario}
+                aria-label="育成剧本"
                 onChange={(e) => commit({ ...state, selectedScenario: e.target.value })}
               >
                 {scenarios.map((s) => (
@@ -598,6 +679,7 @@ function App() {
               育成目标路线
               <select
                 value={routeId}
+                aria-label="育成目标路线"
                 onChange={(e) =>
                   commit({
                     ...state,
@@ -612,7 +694,12 @@ function App() {
                 ))}
               </select>
             </label>
-            <p className="muted">衣装只用于匹配育成目标，奖杯进度按马娘共享。</p>
+            <p className="muted">衣装决定初始适性和目标路线，同一马娘共享奖杯。</p>
+            {scenario === 'uaf' && (
+              <p className="uaf-note">
+                <b>运动员闪耀时刻</b>5 场大会在回合后举行。保留个人目标，当回合仍可正常安排比赛。
+              </p>
+            )}
             <div className="branch-settings">
               {ctx.branches.map((b) => (
                 <label className="field-label" key={b.key}>
@@ -632,7 +719,16 @@ function App() {
               ))}
             </div>
             <div className="subheading">
-              本次育成适性 <span>可按继承结果修改</span>
+              本次育成适性
+              <button
+                className="reset-aptitudes"
+                onClick={() => updateDraft({ ...draft, aptitudes: defaultAptitudes(c, route) })}
+                disabled={Object.entries(defaultAptitudes(c, route)).every(
+                  ([k, v]) => draft.aptitudes[k] === v,
+                )}
+              >
+                恢复衣装初始值
+              </button>
             </div>
             <div className="aptitudes">
               {[
@@ -766,7 +862,9 @@ function App() {
               </button>
               <button onClick={() => act(exportPng)}>导出图片</button>
             </div>
-            <p className="muted">导出完整三年赛程，在游戏的赛事预约中照表设置。</p>
+            <p className="muted">
+              导出完整三年赛程。仅查看需录入的场次，请打开「赛事预约」中的「我的参赛计划」。
+            </p>
           </section>
         </aside>
       </div>
@@ -850,6 +948,7 @@ function App() {
                     slot: '选择预约赛事',
                     goal: '育成目标',
                     preview: '补杯建议预览',
+                    plan: '我的参赛计划',
                     settings: '数据与备份',
                     sources: '资料与使用说明',
                     import: '恢复备份',
@@ -862,6 +961,80 @@ function App() {
               </button>
             </div>
             <div className="modal-body">
+              {modal.type === 'plan' && (
+                <>
+                  <div className="plan-summary" aria-live="polite">
+                    <div>
+                      <b>
+                        {c.name} · {scenarios.find((s) => s.id === scenario)?.name}
+                      </b>
+                      <small>{route?.name}</small>
+                    </div>
+                    <strong>
+                      已设置 {checkedCount} / {manualCount}
+                    </strong>
+                  </div>
+                  <p className="plan-guide">
+                    对照下表在游戏中设置预约，保存到「我的参赛计划」后可开启自动读取。
+                    勾选仅记录录入进度，不会操作游戏或点亮奖杯。
+                  </p>
+                  {years.map((name, y) => {
+                    const rows = plan.filter((p) => Math.floor(p.slot / 24) === y);
+                    if (!rows.length) return null;
+                    return (
+                      <section key={name} className="plan-year">
+                        <h3>
+                          {name} <small>{rows.length} 场</small>
+                        </h3>
+                        {rows.map(({ slot, race: r, inGame }) => (
+                          <label key={slot} className={`plan-row${inGame ? ' checked' : ''}`}>
+                            <input
+                              type="checkbox"
+                              aria-label={`${dateLabel(slot)} ${r.name} 已在游戏设置`}
+                              checked={inGame}
+                              onChange={(e) => markReservation(slot, e.target.checked)}
+                            />
+                            <time>{dateLabel(slot).split(' ')[1]}</time>
+                            <Grade value={r.grade} />
+                            <b>{r.name}</b>
+                            <small>
+                              {r.venue} · {r.surface} {r.distance}m
+                            </small>
+                          </label>
+                        ))}
+                      </section>
+                    );
+                  })}
+                  {!manualCount && (
+                    <p className="empty">
+                      暂无需要录入的赛事。请在日历添加预约或采纳补杯建议。
+                      <br />
+                      固定育成目标和回合后大会无需录入。
+                    </p>
+                  )}
+                  <div className="dialog-actions">
+                    <button onClick={() => setModal(null)}>返回赛程</button>
+                    <button
+                      className="primary"
+                      disabled={!manualCount}
+                      onClick={() =>
+                        act(async () => {
+                          if (
+                            await window.desktop.exportFile({
+                              type: 'txt',
+                              planOnly: true,
+                              data: exportReservations(catalog, c, ctx, draft),
+                            })
+                          )
+                            setNotice('预约清单已导出');
+                        })
+                      }
+                    >
+                      导出预约清单
+                    </button>
+                  </div>
+                </>
+              )}
               {modal.type === 'race' &&
                 (() => {
                   const r = race(modal.id)!;
@@ -878,15 +1051,21 @@ function App() {
                       </div>
                       <div className="detail-metrics">
                         <span>
-                          参赛粉丝数<b>{r.fans.toLocaleString()} 人</b>
+                          参赛粉丝数<b>{fanLabel(r.fans)}</b>
                         </span>
                         <span>
-                          冠军粉丝数<b>+{r.winner_fans.toLocaleString()} 人</b>
+                          冠军粉丝数<b>{fanLabel(r.winner_fans, '+')}</b>
                         </span>
                         <span>
                           本次适性<b>{aptitude(r, draft).join(' / ')}</b>
                         </span>
                       </div>
+                      {r.id === '3042' && (
+                        <p className="track-note">
+                          国服 Ver2.6.0 调整了新潟草地 1000
+                          米直道的起跑位置与路线判定。赛期和奖杯不变。
+                        </p>
+                      )}
                       <div className="detail-actions">
                         <button onClick={() => toggle(r.id)}>
                           {obtained.includes(r.id) ? '✓ 已获得 · 取消点亮' : '点亮这座奖杯'}
@@ -903,22 +1082,38 @@ function App() {
                       <div className="occurrences">
                         {r.periods.map((p) => {
                           const s = slotOf(p),
-                            reason = blockReason(s, r, ctx);
+                            reason = blockReason(s, r, ctx),
+                            current = !reason && draft.entries[s]?.raceId === r.id,
+                            fixed = ctx.fixed[s]?.raceId === r.id;
                           return (
                             <div key={s}>
                               <div>
                                 <b>{dateLabel(s)}</b>
                                 <small>
-                                  {reason ||
-                                    (draft.entries[s] ? '当前回合已有预约，将替换' : '可以预约')}
+                                  {fixed
+                                    ? '已包含在育成目标中'
+                                    : current
+                                      ? '本场已预约'
+                                      : reason ||
+                                        (draft.entries[s]
+                                          ? '当前回合已有预约，将替换'
+                                          : '可以预约')}
                                 </small>
                               </div>
                               <button
                                 className="primary"
-                                disabled={!!reason}
+                                disabled={!!reason && !fixed}
                                 onClick={() => reserve(s, r.id)}
                               >
-                                {reason ? '不可预约' : draft.entries[s] ? '替换预约' : '预约'}
+                                {fixed
+                                  ? '查看目标'
+                                  : current
+                                    ? '查看预约'
+                                    : reason
+                                      ? '不可预约'
+                                      : draft.entries[s]
+                                        ? '替换预约'
+                                        : '预约'}
                               </button>
                             </div>
                           );
@@ -935,7 +1130,7 @@ function App() {
                             .filter((v) => v.name === r.name)
                             .map((v) => (
                               <p key={v.id} className="muted">
-                                {v.venue} · {v.surface} {v.distance}m · {v.direction}回转
+                                {metadata(v)}
                               </p>
                             ))}
                           <p className="muted">
@@ -952,6 +1147,18 @@ function App() {
                     <b>{dateLabel(modal.slot)}</b>
                     <span>{isCamp(modal.slot) ? '暑期集训期间' : ''}</span>
                   </div>
+                  {ctx.events[modal.slot]?.map((event) => (
+                    <p className="track-note" key={event}>
+                      {event}
+                    </p>
+                  ))}
+                  {ctx.deadlines
+                    .filter((g) => g.slot === modal.slot)
+                    .map((g) => (
+                      <p className="track-note" key={g.title}>
+                        本回合达成期限 · {g.title}
+                      </p>
+                    ))}
                   {draft.entries[modal.slot] && (
                     <div className="current-reservation">
                       当前预约：{race(draft.entries[modal.slot].raceId)?.name}
@@ -970,7 +1177,7 @@ function App() {
                         <span>
                           <b>{r.name}</b>
                           <small>
-                            {metadata(r)} · 门槛 {r.fans.toLocaleString()} 粉丝
+                            {metadata(r)} · 参赛粉丝 {fanLabel(r.fans)}
                           </small>
                         </span>
                         <em className={suited(r, draft) ? 'suitable' : 'poor'}>
@@ -988,14 +1195,30 @@ function App() {
               {modal.type === 'goal' &&
                 (() => {
                   const g = ctx.fixed[modal.slot],
-                    r = race(g.raceId);
+                    r = race(g.raceId),
+                    conflict = g.kind === 'restricted' && race(draft.entries[modal.slot]?.raceId);
                   return (
                     <>
                       <div className="slot-heading">
                         <b>{dateLabel(modal.slot)}</b>
-                        <span>{g.kind === 'rest' ? '剧情固定回合' : '固定育成目标'}</span>
+                        <span>
+                          {g.kind === 'rest' || g.kind === 'restricted'
+                            ? '剧情固定回合'
+                            : '固定育成目标'}
+                        </span>
                       </div>
                       <h2 style={{ marginTop: 20 }}>{g.title}</h2>
+                      {conflict && (
+                        <div className="current-reservation">
+                          <span>旧预约「{conflict.name}」已保留，未计入当前参赛计划。</span>
+                          <button onClick={() => cancel(modal.slot)}>移除旧预约</button>
+                        </div>
+                      )}
+                      {ctx.events[modal.slot]?.map((event) => (
+                        <p className="track-note" key={event}>
+                          {event}
+                        </p>
+                      ))}
                       {r && (
                         <div className="race-detail-hero">
                           <img src={r.trophy} alt="" />
@@ -1009,9 +1232,11 @@ function App() {
                       <p style={{ marginTop: 16 }}>
                         {g.condition || '请按游戏中的目标条件完成本回合。'}
                       </p>
-                      <p className="muted">
-                        固定目标不能取消或用普通预约替换。若有分支，可在右侧当前育成方案中选择。比赛获胜后仍需手动点亮奖杯。
-                      </p>
+                      {g.kind !== 'restricted' && (
+                        <p className="muted">
+                          固定目标不能取消或用普通预约替换。若有分支，可在右侧当前育成方案中选择。比赛获胜后仍需手动点亮奖杯。
+                        </p>
+                      )}
                       {r && (
                         <button
                           className="primary full"
@@ -1167,7 +1392,12 @@ function App() {
                     <button
                       className="danger"
                       onClick={() => {
-                        updateDraft({ ...draft, entries: {} });
+                        const conflicts = Object.fromEntries(
+                          Object.entries(draft.entries).filter(
+                            ([s]) => ctx.fixed[s]?.kind === 'restricted',
+                          ),
+                        );
+                        updateDraft({ ...draft, entries: conflicts });
                         setModal(null);
                         setNotice('当前方案预约已清空');
                       }}
@@ -1180,22 +1410,24 @@ function App() {
               {modal.type === 'sources' && (
                 <>
                   <h2>
-                    SyhzUmamusumeTools <small>v1.0.2</small>
+                    SyhzUmamusumeTools <small>v{__APP_VERSION__}</small>
                   </h2>
                   <p>
-                    国服资料快照：{catalog.asOf}。收录 {catalog.characters.length} 位可养成角色、
+                    国服 Ver{catalog.gameVersion} · {catalog.asOf}。收录 {catalog.characters.length}{' '}
+                    位可养成角色、
                     {catalog.races.length} 种 G1～G3 奖杯、
                     {catalog.races.reduce((n, r) => n + r.periods.length, 0)} 个赛事日期与{' '}
-                    {catalog.routes.length} 条目标路线。
+                    {catalog.routes.length} 条目标路线，支持 {scenarios.length} 个剧本。
                   </p>
                   <ol>
                     <li>选择马娘，在陈列室手动点亮已获得奖杯。</li>
                     <li>选择剧本与育成目标路线，按继承结果修改本次适性。</li>
                     <li>选择缺失奖杯，预览建议，或直接点击日历回合手动预约。</li>
-                    <li>导出赛程，在游戏内的赛事预约中手动设置。</li>
+                    <li>打开「我的参赛计划」，逐项对照游戏预约并勾选已设置的场次。</li>
                   </ol>
                   <p>
-                    粉丝数、累计胜绩是达成期限；团队赛、演出和年末特别赛以回合后事件显示。它们不会被当作普通回合的固定比赛。
+                    粉丝数和累计成绩按达成期限显示。团队赛、演出、年末特别赛和 U.A.F.
+                    大会在回合后举行，不占用正常的比赛日期。
                   </p>
                   <p>
                     应用不会读取游戏、操作游戏或自动判断比赛胜负。资料与游戏出现差异时，以游戏内信息为准。

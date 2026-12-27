@@ -5,23 +5,33 @@ export const scenarios = [
   { id: 'live', name: '闪耀舞台', subtitle: '我们的闪耀舞台' },
   { id: 'masters', name: '荣耀女神杯', subtitle: '继承者们' },
   { id: 'larc', name: '凯旋门计划', subtitle: 'Reach for the stars' },
+  { id: 'uaf', name: 'U.A.F. Ready GO！', subtitle: '运动员闪耀时刻' },
+];
+// The tournament is resolved after the normal action, even on a character goal turn.
+export const uafMeetings = [
+  { slot: 23, stage: 'TEST STAGE', level: 10 },
+  { slot: 35, stage: 'TRIALS 1st STAGE', level: 20 },
+  { slot: 47, stage: 'TRIALS 2nd STAGE', level: 30 },
+  { slot: 59, stage: 'TRIALS 3rd STAGE', level: 40 },
+  { slot: 71, stage: 'SHOW DOWN', level: 50 },
 ];
 export const years = ['初级', '经典级', '高级'];
 export const slotOf = (p) => (p.year - 1) * 24 + (p.month - 1) * 2 + (p.half === '前半' ? 0 : 1);
 export const dateLabel = (s) =>
   `${years[Math.floor(s / 24)]} ${Math.floor((s % 24) / 2) + 1}月${s % 2 ? '后半' : '前半'}`;
 export const isCamp = (s) => s >= 24 && s % 24 >= 12 && s % 24 <= 15;
-export const defaultAptitudes = (c) => ({
+export const defaultAptitudes = (c, route) => ({
   turf: c.turf,
   dirt: c.dirt,
   short: c.distances[0],
   mile: c.distances[1],
   medium: c.distances[2],
   long: c.distances[3],
+  ...route?.aptitudes,
 });
-export const emptyDraft = (c) => ({
+export const emptyDraft = (c, route) => ({
   entries: {},
-  aptitudes: defaultAptitudes(c),
+  aptitudes: defaultAptitudes(c, route),
   options: { avoidCamp: true, avoidStreak: true },
   targetIds: [],
   branchChoices: {},
@@ -55,7 +65,7 @@ export function context(catalog, routeId, scenario, draft) {
   const addEvent = (s, title) => {
     events[s] = [...(events[s] || []), title];
   };
-  if (scenario !== 'larc' && scenario !== 'climax')
+  if (scenario !== 'larc' && scenario !== 'climax') {
     for (const g of goals) {
       if (g.kind === 'deadline') deadlines.push(g);
       else {
@@ -63,12 +73,24 @@ export function context(catalog, routeId, scenario, draft) {
         fixed[g.slot] = { ...g, raceId: g.raceIds.includes(choice) ? choice : g.raceIds[0] };
       }
     }
+    for (const slot of route?.restrictedSlots || []) {
+      fixed[slot] = {
+        slot,
+        title: '个人剧情限制参赛',
+        condition: '本回合不能参赛，其他行动请按游戏内提示选择。',
+        kind: 'restricted',
+        raceIds: [],
+      };
+    }
+  }
   if (scenario === 'climax') {
     fixed[11] = { title: '参加 初级新人战', kind: 'debut', raceIds: [], slot: 11 };
     const base = catalog.characters.find((c) => c.id === route?.characterId);
+    const initial = base && defaultAptitudes(base, route);
     const reduced =
-      base &&
-      (!'SA'.includes(base.turf) || base.distances.slice(1).every((a) => !'SA'.includes(a)));
+      initial &&
+      (!'SA'.includes(initial.turf) ||
+        [initial.mile, initial.medium, initial.long].every((a) => !'SA'.includes(a)));
     deadlines.push(
       { slot: 23, title: `初级年末：获得 ${reduced ? 30 : 60} 成绩点数`, kind: 'deadline' },
       { slot: 47, title: `经典年末：获得 ${reduced ? 200 : 300} 成绩点数`, kind: 'deadline' },
@@ -108,6 +130,9 @@ export function context(catalog, routeId, scenario, draft) {
     ['成长赛', 'WBC', 'SUPER WBC'].forEach((n, i) => addEvent(i * 24 + 23, `回合后：${n}`));
   if (scenario === 'live')
     for (const s of [23, 35, 47, 59, 71]) addEvent(s, '回合后：闪耀舞台演出');
+  if (scenario === 'uaf')
+    for (const { slot, stage, level } of uafMeetings)
+      addEvent(slot, `回合后 U.A.F. ${stage} · 综合优胜需至少 12 项达到 Lv.${level}（共 15 项）`);
   return {
     fixed,
     deadlines,
@@ -122,6 +147,7 @@ export function context(catalog, routeId, scenario, draft) {
 export function blockReason(slot, race, ctx) {
   if (slot > ctx.end) return '剧本已结束';
   if (slot < 11) return '出道前不可预约';
+  if (ctx.fixed[slot]?.kind === 'restricted') return '个人剧情限制参赛';
   if (ctx.fixed[slot]) return '该回合为固定育成目标';
   if (ctx.scenario === 'larc' && slot >= 24 && slot % 24 >= 12 && slot % 24 <= 18)
     return '海外远征期间';
@@ -135,8 +161,39 @@ export function available(catalog, slot, ctx) {
 export function scheduleEntries(ctx, draft) {
   const entries = { ...draft.entries };
   for (const [s, g] of Object.entries(ctx.fixed))
-    entries[s] = { raceId: g.raceId, origin: 'goal', title: g.title, racing: g.kind !== 'rest' };
+    entries[s] = {
+      raceId: g.raceId,
+      origin: 'goal',
+      title: g.title,
+      racing: !['rest', 'restricted'].includes(g.kind),
+    };
   return entries;
+}
+// Only accepted reservations need to be entered in the game's own race plan.
+export function reservations(catalog, ctx, draft) {
+  return Object.entries(draft.entries)
+    .filter(([slot]) => !ctx.fixed[slot])
+    .map(([slot, entry]) => ({
+      slot: +slot,
+      race: catalog.races.find((r) => r.id === entry.raceId),
+      inGame: !!entry.inGame,
+    }))
+    .sort((a, b) => a.slot - b.slot);
+}
+
+export function exportReservations(catalog, character, ctx, draft) {
+  const rows = reservations(catalog, ctx, draft);
+  return [
+    `${character.name} · 我的参赛计划`,
+    `${scenarios.find((s) => s.id === ctx.scenario)?.name} / ${ctx.route?.name || '共通目标'}`,
+    `共 ${rows.length} 场预约，已在游戏设置 ${rows.filter((r) => r.inGame).length} 场`,
+    '仅列手动预约和已采纳的建议。请在游戏中保存计划，按需开启自动读取。',
+    '',
+    ...rows.map(
+      ({ slot, race, inGame }) =>
+        `[${inGame ? '✓' : ' '}] ${dateLabel(slot)}  ${race.grade} ${race.name} · ${race.venue} ${race.surface} ${race.distance}m`,
+    ),
+  ].join('\n');
 }
 export function createsStreak(slot, entries) {
   const used = new Set(
@@ -211,8 +268,14 @@ export function planSuggestions(catalog, obtained, ctx, draft) {
 export function warnings(ctx, draft) {
   const entries = scheduleEntries(ctx, draft),
     result = [];
-  for (const [key, e] of Object.entries(draft.entries)) {
+  for (const key of Object.keys(draft.entries)) {
     const s = +key;
+    if (ctx.fixed[s]?.kind === 'restricted') {
+      result.push(
+        `${dateLabel(s)} 受个人剧情限制，旧预约未计入参赛计划。点击日历中的该回合可移除旧预约。`,
+      );
+      continue;
+    }
     if (isCamp(s)) result.push(`${dateLabel(s)}：预约占用暑期集训`);
     if (createsStreak(s, entries)) result.push(`${dateLabel(s)}：存在连续 3 回合参赛`);
   }

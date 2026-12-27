@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   context,
+  defaultAptitudes,
   emptyDraft,
   planSuggestions,
   slotOf,
@@ -14,7 +15,10 @@ import {
   createsStreak,
   isCamp,
   scenarios,
+  reservations,
+  exportReservations,
   exportText,
+  warnings,
 } from '../app/src/engine.mjs';
 const require = createRequire(import.meta.url);
 const {
@@ -35,8 +39,12 @@ const setup = (id = '1001', scenario = 'ura') => {
     draft = emptyDraft(c);
   return { c, route: r, draft, ctx: context(catalog, r.id, scenario, draft) };
 };
-test('国服快照：87 位独立角色、155 奖杯、216 日期，目标及本地图片覆盖完整', async () => {
-  assert.equal(catalog.characters.length, 87);
+test('国服 2.6.0 快照覆盖 93 位马娘、159 条路线、155 座奖杯和 216 个赛期', async () => {
+  assert.equal(catalog.asOf, '2026-12-27');
+  assert.equal(catalog.gameVersion, '2.6.0');
+  assert.equal(catalog.characters.length, 93);
+  assert.equal(catalog.routes.length, 159);
+  assert.equal(new Set(catalog.routes.map((r) => r.id)).size, 159);
   assert.equal(catalog.races.length, 155);
   assert.deepEqual(
     ['G1', 'G2', 'G3'].map((g) => catalog.races.filter((r) => r.grade === g).length),
@@ -46,20 +54,107 @@ test('国服快照：87 位独立角色、155 奖杯、216 日期，目标及本
     catalog.races.reduce((s, r) => s + r.periods.length, 0),
     216,
   );
-  assert.equal(new Set(catalog.characters.map((c) => c.id)).size, 87);
+  assert.equal(new Set(catalog.characters.map((c) => c.id)).size, 93);
+  assert.equal(catalog.coverage.assets, 400);
+  assert.equal(catalog.coverage.routes, catalog.routes.length);
   assert.equal(catalog.coverage.failedAssets.length, 0);
   assert.equal(catalog.coverage.failedRoutes.length, 0);
-  for (const c of catalog.characters) assert.ok(catalog.routes.some((r) => r.characterId === c.id));
+  for (const c of catalog.characters) {
+    assert.ok(catalog.routes.some((r) => r.characterId === c.id && r.id === c.card_id));
+    assert.ok(c.release_date <= catalog.asOf);
+    const file = await fs.readFile(new URL('../app/public/' + c.portrait, import.meta.url));
+    assert.equal(file.subarray(1, 4).toString(), 'PNG');
+  }
   for (const r of catalog.routes) {
     assert.ok(r.goals.length >= 5);
     assert.equal(r.goals[0].slot, 11);
     assert.equal(r.goals[0].kind, 'debut');
+    assert.equal(new Set(r.goals.map((g) => g.slot)).size, r.goals.length, r.name);
   }
   for (const r of catalog.races) {
     await fs.access(new URL('../app/public/' + r.trophy.replace('./', ''), import.meta.url));
     if (r.banner)
       await fs.access(new URL('../app/public/' + r.banner.replace('./', ''), import.meta.url));
   }
+});
+test('新增 6 名国服角色，另 4 条换装路线共享角色编号和奖杯', () => {
+  assert.equal(catalog.updatedAfter, '2026-11-02');
+  assert.deepEqual(
+    catalog.characters
+      .filter((c) => c.release_date > catalog.updatedAfter)
+      .map((c) => [c.id, c.name, c.rarity, c.release_date]),
+    [
+      ['1054', '微光飞驹', 2, '2026-12-13'],
+      ['1063', '生野狄杜斯', 2, '2026-12-23'],
+      ['1088', '里见皇冠', 3, '2026-11-05'],
+      ['1089', '高尚骏逸', 3, '2026-11-14'],
+      ['1091', '维普露斯', 3, '2026-12-02'],
+      ['1108', '鸣声雷动', 3, '2026-12-23'],
+    ],
+  );
+  assert.match(character('1108').alias, /大鸣大放/);
+  assert.match(character('1091').alias, /强击/);
+  for (const id of ['106803', '106003', '102902', '102502']) {
+    const route = catalog.routes.find((r) => r.id === id);
+    assert.equal(route.characterId, id.slice(0, 4));
+    assert.deepEqual(route.goals, setup(route.characterId).route.goals);
+  }
+});
+test('新角色的全部固定赛事与累计目标对应正确，生野狄杜斯保留最后两场', () => {
+  const races = {
+    1054: '30/2013 41/1013 45/1018 51/1001 53/1002 58/1011 64/2021 65/1013 69/1018',
+    1063: '22/1021 30/1004 31/2015 33/1009 43/1014 53/1003 55/1006 58/1011 59/1012 65/2025 68/1017 69/1018 71/1023',
+    1088: '21/3064 28/2006 30/1005 33/1010 50/2004 53/1003 59/1012 67/1016 69/1019',
+    1089: '53/2009 55/1006 59/1012 66/2027 69/1019',
+    1091: '30/1004 33/1009 40/3054 43/1014 51/2005 56/1008 59/1012 69/1019',
+    1108: '26/3012 30/1005 33/1010 43/1015 51/2005 53/1003 59/1012 67/1016 69/1019',
+  };
+  for (const [id, expected] of Object.entries(races)) {
+    const { ctx } = setup(id);
+    const actual = Object.values(ctx.fixed)
+      .filter((g) => g.kind === 'race')
+      .map((g) => `${g.slot}/${g.raceId}`)
+      .join(' ');
+    assert.equal(actual, expected, character(id).name);
+  }
+  const ikuno = setup('1063');
+  assert.equal(ikuno.route.goals.length, 14);
+  assert.match(ikuno.ctx.fixed[69].title, /获得第1名/);
+  assert.match(ikuno.ctx.fixed[71].title, /参加 中山大奖赛/);
+  assert.match(setup('1108').ctx.fixed[43].title, /参加 菊花奖/);
+  assert.match(setup('1054').ctx.fixed[51].title, /参加 二月/);
+  assert.deepEqual(
+    setup('1054').ctx.deadlines.map((g) => g.slot),
+    [24],
+  );
+  assert.deepEqual(
+    setup('1091').ctx.deadlines.map((g) => g.slot),
+    [29],
+  );
+  const cheval = setup('1089');
+  assert.deepEqual(
+    cheval.ctx.deadlines.map((g) => g.slot),
+    [23, 46],
+  );
+  assert.match(cheval.ctx.deadlines[1].title, /G3 及以上赛事中3次进入前3/);
+  assert.ok(available(catalog, 46, cheval.ctx).length);
+});
+test('新建方案按衣装初始化适性，保留旧方案中手动调整的适性', () => {
+  const c = character('1029'),
+    special = catalog.routes.find((r) => r.id === '102902');
+  assert.equal(emptyDraft(c).aptitudes.dirt, 'B');
+  assert.equal(emptyDraft(c, special).aptitudes.dirt, 'A');
+  const draft = emptyDraft(c, special);
+  draft.aptitudes.dirt = 'S';
+  const state = emptyState();
+  state.progress[c.id] = ['1106'];
+  state.drafts['1029:102902:uaf'] = draft;
+  state.drafts['1029:102901:uaf'] = emptyDraft(c);
+  state.routeSelections[c.id] = '102902';
+  assert.deepEqual(validateState(state, catalog), state);
+  assert.equal(defaultAptitudes(c, special).dirt, 'A');
+  const teio = catalog.routes.find((r) => r.id === '100303');
+  assert.equal(defaultAptitudes(character('1003'), teio).long, 'A');
 });
 test('解析保留末项目标，并补回醒目飞鹰的累计胜场期限', () => {
   const s = setup();
@@ -89,7 +184,7 @@ test('粉丝期限不占格；固定比赛不可被普通预约覆盖', () => {
   const r = catalog.races.find((r) => r.periods.some((p) => slotOf(p) === 33));
   assert.equal(blockReason(33, r, setup().ctx), '该回合为固定育成目标');
 });
-test('六剧本覆盖：青春杯回合后赛事、巅峰目标替换、女神年末赛和凯旋门远征', () => {
+test('青春杯回合后赛事、巅峰目标替换、女神年末赛和凯旋门远征', () => {
   const a = setup('1001', 'aoharu');
   assert.ok(a.ctx.events[23]);
   assert.equal(a.ctx.fixed[23], undefined);
@@ -108,6 +203,115 @@ test('六剧本覆盖：青春杯回合后赛事、巅峰目标替换、女神�
   assert.ok(l.ctx.deadlines.some((g) => g.slot === 53 && g.title.includes('支持者')));
   assert.equal(available(catalog, 36, l.ctx).length, 0);
   assert.equal(available(catalog, 67, l.ctx).length, 0);
+});
+test('U.A.F. 五场大会沿用个人目标，保留分支、普通预约和达成期限', () => {
+  assert.equal(scenarios.length, 7);
+  const uaf = setup('1089', 'uaf');
+  assert.equal(uaf.ctx.end, 71);
+  assert.deepEqual(uaf.ctx.fixed, setup('1089').ctx.fixed);
+  assert.deepEqual(uaf.ctx.deadlines, setup('1089').ctx.deadlines);
+  assert.deepEqual(Object.keys(uaf.ctx.events).map(Number), [23, 35, 47, 59, 71]);
+  const all = exportText(catalog, uaf.c, uaf.ctx, uaf.draft);
+  [23, 35, 47, 59, 71].forEach((slot, i) => {
+    const [event] = uaf.ctx.events[slot];
+    assert.match(event, /U\.A\.F\..*12 项/);
+    assert.ok(event.includes(`Lv.${(i + 1) * 10}`));
+    assert.ok(all.includes(event));
+  });
+  const hope = catalog.races.find((r) => r.id === '1024');
+  assert.equal(blockReason(23, hope, uaf.ctx), '');
+  uaf.draft.targetIds = ['1024', '1012'];
+  const p = planSuggestions(catalog, [], uaf.ctx, uaf.draft);
+  assert.deepEqual(p.additions, [{ slot: 23, raceId: '1024' }]);
+  assert.deepEqual(p.covered, ['1012']);
+  assert.equal(available(catalog, 59, uaf.ctx).length, 0);
+  assert.equal(
+    blockReason(
+      42,
+      catalog.races.find((r) => r.id === '1201'),
+      uaf.ctx,
+    ),
+    '仅凯旋门计划开放',
+  );
+  const fuji = setup('1005', 'uaf');
+  fuji.draft.branchChoices[33] = '1010';
+  assert.equal(context(catalog, fuji.route.id, 'uaf', fuji.draft).fixed[33].raceId, '1010');
+});
+test('个人剧情限制仅影响保留角色目标的剧本，不计入连战，也不阻止回合后大会', () => {
+  for (const [id, slot] of [
+    ['1044', 35],
+    ['1065', 65],
+    ['1078', 43],
+    ['1084', 34],
+    ['1084', 35],
+    ['1104', 45],
+  ]) {
+    for (const scenario of ['ura', 'aoharu', 'live', 'masters', 'uaf']) {
+      const { ctx, draft } = setup(id, scenario);
+      assert.equal(ctx.fixed[slot].kind, 'restricted');
+      assert.deepEqual(available(catalog, slot, ctx), []);
+      assert.equal(scheduleEntries(ctx, draft)[slot].racing, false);
+    }
+    assert.ok(available(catalog, slot, setup(id, 'climax').ctx).length);
+    assert.notEqual(setup(id, 'larc').ctx.fixed[slot]?.kind, 'restricted');
+  }
+  const s = setup('1084', 'uaf');
+  assert.match(s.ctx.events[35][0], /TRIALS 1st/);
+  assert.equal(createsStreak(36, scheduleEntries(s.ctx, s.draft)), false);
+});
+test('老方案遇到新增剧情限制保留原记录，过滤冲突，不放宽日期和剧本校验', () => {
+  const state = emptyState(),
+    s = setup('1044');
+  s.draft.entries[35] = { raceId: '1012', origin: 'manual' };
+  state.drafts['1044:104401:ura'] = s.draft;
+  state.progress['1002'] = catalog.races.slice(3, 39).map((r) => r.id);
+  assert.deepEqual(validateState(state, catalog), state);
+  assert.deepEqual(reservations(catalog, s.ctx, s.draft), []);
+  assert.match(warnings(s.ctx, s.draft)[0], /旧预约/);
+  assert.doesNotMatch(exportReservations(catalog, s.c, s.ctx, s.draft), /宝冢纪念/);
+  assert.doesNotMatch(exportText(catalog, s.c, s.ctx, s.draft), /经典级 6月后半  \[预约\]/);
+  assert.equal(scheduleEntries(s.ctx, s.draft)[35].raceId, undefined);
+  s.draft.entries[35].raceId = '1001';
+  assert.throws(() => validateState(state, catalog), /日期/);
+  s.draft.entries[35].raceId = '1012';
+  state.drafts['1044:104401:uaf'] = s.draft;
+  assert.throws(() => validateState(state, catalog), /日期/);
+});
+test('我的参赛计划只列已采纳预约，按日期导出，旧记录和勾选进度可同时恢复', async () => {
+  const s = setup('1089', 'uaf');
+  s.draft.entries[71] = { raceId: '1023', origin: 'manual', inGame: true };
+  s.draft.entries[23] = { raceId: '1024', origin: 'suggested' };
+  const state = emptyState();
+  state.selectedCharacter = '1089';
+  state.selectedScenario = 'uaf';
+  state.progress['1002'] = catalog.races.slice(3, 39).map((r) => r.id);
+  state.drafts['1089:108901:uaf'] = s.draft;
+  const old = setup('1002', 'larc');
+  old.draft.entries[23] = { raceId: '1024', origin: 'manual' };
+  state.drafts['1002:100201:larc'] = old.draft;
+  await fs.mkdir(qaRoot, { recursive: true });
+  const file = path.join(await fs.mkdtemp(path.join(qaRoot, 'uaf-')), 'collection-v1.json');
+  await writeAtomic(file, validateState(state, catalog), catalog);
+  const saved = (await readState(file, catalog)).state;
+  assert.deepEqual(saved, state);
+  const plan = reservations(catalog, s.ctx, saved.drafts['1089:108901:uaf']);
+  assert.deepEqual(
+    plan.map(({ slot, inGame }) => [slot, inGame]),
+    [
+      [23, false],
+      [71, true],
+    ],
+  );
+  const report = exportReservations(catalog, s.c, s.ctx, s.draft);
+  assert.match(report, /\[ \] 初级 12月后半  G1 希望锦标赛/);
+  assert.match(report, /\[✓\] 高级 12月后半  G1 中山大奖赛/);
+  assert.doesNotMatch(report, /全国杯|宝冢纪念|达成期限|TEST STAGE/);
+  assert.equal(saved.progress['1089'], undefined);
+  state.drafts['1089:108901:uaf'].entries[71].inGame = 'yes';
+  assert.throws(() => validateState(state, catalog), /预约记录无效/);
+  delete state.drafts['1089:108901:uaf'].entries[71].inGame;
+  state.drafts['1089:108901:unknown'] = s.draft;
+  assert.throws(() => validateState(state, catalog), /预约方案标识无效/);
 });
 test('建议预览不修改存档，保留手动选择；确认预约不点亮奖杯', () => {
   const s = setup();
@@ -130,10 +334,12 @@ test('仅规划所选未获得目标；默认至少 B 适性；未安排给出�
   const q = planSuggestions(catalog, ['1001'], s.ctx, s.draft);
   assert.equal(q.additions.length + q.covered.length + q.skipped.length, 0);
 });
-test('全角色 × 六剧本：建议日期合法，不覆盖目标，避暑期，不新增三连战', () => {
-  for (const c of catalog.characters)
+test('全部 159 条路线 × 七剧本：建议日期合法，不覆盖目标，避暑期，不新增三连战', () => {
+  for (const route of catalog.routes)
     for (const sc of scenarios) {
-      const s = setup(c.id, sc.id),
+      const c = character(route.characterId),
+        draft = emptyDraft(c, route),
+        s = { draft, ctx: context(catalog, route.id, sc.id, draft) },
         p = planSuggestions(catalog, [], s.ctx, s.draft),
         entries = scheduleEntries(s.ctx, s.draft);
       for (const a of p.additions) {

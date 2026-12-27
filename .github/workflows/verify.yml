@@ -55,6 +55,12 @@ jobs:
           node-version: 24
           cache: npm
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Verify offline CN catalog and assets
+        run: python scripts/prepare-data.py --check
+
       - run: npm ci
       - run: npm test
       - name: Download the Electron runtime
@@ -72,11 +78,6 @@ jobs:
           $after = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
           if ($before -cne $after) { throw 'The installer changed during testing' }
           "sha256=$after" >> $env:GITHUB_OUTPUT
-
-      - uses: actions/setup-python@v6
-        if: inputs.tag != ''
-        with:
-          python-version: '3.11'
 
       - name: Package source and record checksums
         if: inputs.tag != ''

@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { context, blockReason } = require('./app/src/engine.mjs');
-const SCENARIOS = new Set(['ura', 'aoharu', 'climax', 'live', 'masters', 'larc']);
+const { context, blockReason, scenarios } = require('./app/src/engine.mjs');
+const SCENARIOS = new Set(scenarios.map((scenario) => scenario.id));
 const record = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const assert = (value, message) => {
   if (!value) throw new Error(message);
@@ -52,10 +52,12 @@ function validateState(input, catalog) {
         /^(?:[0-9]|[1-6][0-9]|7[01])$/.test(slot) &&
           record(e) &&
           races.has(e.raceId) &&
+          (e.inGame === undefined || typeof e.inGame === 'boolean') &&
           ['manual', 'suggested'].includes(e.origin),
         '预约记录无效',
       );
       entries[slot] = { raceId: e.raceId, origin: e.origin };
+      if (e.inGame !== undefined) entries[slot].inGame = e.inGame;
     }
     const aptitudes = {};
     for (const k of ['turf', 'dirt', 'short', 'mile', 'medium', 'long']) {
@@ -92,15 +94,20 @@ function validateState(input, catalog) {
       branchChoices,
     };
     const ctx = context(catalog, route, scenario, state.drafts[key]);
-    for (const [s, e] of Object.entries(entries))
+    for (const [s, e] of Object.entries(entries)) {
+      // A v1.0 plan could contain a valid race on a newly documented story-only
+      // turn. Keep it for review, but still reject a wrong date or overseas race.
+      const previousPlan =
+        scenario !== 'uaf' && ctx.fixed[s]?.kind === 'restricted' && e.inGame === undefined;
       assert(
         !blockReason(
           +s,
           catalog.races.find((r) => r.id === e.raceId),
-          ctx,
+          previousPlan ? { ...ctx, fixed: { ...ctx.fixed, [s]: undefined } } : ctx,
         ),
         '预约日期与赛事或固定目标冲突',
       );
+    }
   }
   if (record(input.routeSelections))
     for (const [c, r] of Object.entries(input.routeSelections)) {

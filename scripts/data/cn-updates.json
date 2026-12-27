@@ -1,0 +1,87 @@
+{
+  "asOf": "2026-12-27",
+  "gameVersion": "2.6.0",
+  "releases": [
+    {
+      "date": "2026-11-05",
+      "cards": ["108801"],
+      "url": "https://www.taptap.cn/moment/865273034393519691"
+    },
+    {
+      "date": "2026-11-14",
+      "cards": ["108901"],
+      "url": "https://www.taptap.cn/moment/869191970038219302"
+    },
+    {
+      "date": "2026-11-16",
+      "cards": ["106803"],
+      "url": "https://www.taptap.cn/moment/870428505911857070"
+    },
+    {
+      "date": "2026-11-23",
+      "cards": ["106003"],
+      "url": "https://www.taptap.cn/moment/873880613591976605"
+    },
+    {
+      "date": "2026-12-02",
+      "cards": ["109101"],
+      "url": "https://www.taptap.cn/moment/877150370919350286"
+    },
+    {
+      "date": "2026-12-09",
+      "cards": ["102902", "102502"],
+      "url": "https://www.taptap.cn/moment/879428117624522473"
+    },
+    {
+      "date": "2026-12-13",
+      "cards": ["105401"],
+      "url": "https://www.taptap.cn/moment/880428217675023878"
+    },
+    {
+      "date": "2026-12-23",
+      "cards": ["110801", "106301"],
+      "url": "https://www.taptap.cn/moment/882951067929674665"
+    }
+  ],
+  "aliases": {
+    "1054": "ビコーペガサス／Biko Pegasus",
+    "1063": "イクノディクタス／Ikuno Dictus",
+    "1088": "サトノクラウン／Satono Crown",
+    "1089": "シュヴァルグラン／Cheval Grand",
+    "1091": "强击／ヴィブロス／Vivlos",
+    "1108": "大鸣大放／ドゥラメンテ／Duramente"
+  },
+  "restrictedTurns": {
+    "1044": [36],
+    "1065": [66],
+    "1078": [44],
+    "1084": [35, 36],
+    "1104": [46]
+  },
+  "sources": [
+    {
+      "title": "国服官方本地化笔记第七期（3 周年与我的参赛计划）",
+      "url": "https://www.taptap.cn/moment/882282373893328142"
+    },
+    {
+      "title": "国服官方 U.A.F. 剧本开放公告",
+      "url": "https://www.taptap.cn/moment/883100422464603019"
+    },
+    {
+      "title": "国服 Ver2.6.0 平衡性调整（新潟草地 1000 米）",
+      "url": "https://www.taptap.cn/moment/884467820786618262"
+    },
+    {
+      "title": "U.A.F. 大会日程与综合优胜条件",
+      "url": "https://gamewith.jp/uma-musume/article/show/437881"
+    },
+    {
+      "title": "生野狄杜斯 14 项育成目标",
+      "url": "https://gamewith.jp/uma-musume/article/show/437715"
+    },
+    {
+      "title": "高尚骏逸累计成绩目标",
+      "url": "https://gamewith.jp/uma-musume/article/show/430843"
+    }
+  ]
+}
